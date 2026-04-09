@@ -1,93 +1,232 @@
-# terraform-multi-env-gitlab
+# 🌍 Multi-Environment Terraform Deployment with GitLab CI/CD
 
+A real-world Infrastructure as Code project that provisions isolated AWS environments (`develop` and `main/prod`) using **Terraform Workspaces**, with a fully automated **GitLab CI/CD pipeline** handling validate → plan → apply stages per branch.
 
+---
 
-## Getting started
-
-To make it easy for you to get started with GitLab, here's a list of recommended next steps.
-
-Already a pro? Just edit this README.md and make it your own. Want to make it easy? [Use the template at the bottom](#editing-this-readme)!
-
-## Add your files
-
-* [Create](https://docs.gitlab.com/user/project/repository/web_editor/#create-a-file) or [upload](https://docs.gitlab.com/user/project/repository/web_editor/#upload-a-file) files
-* [Add files using the command line](https://docs.gitlab.com/topics/git/add_files/#add-files-to-a-git-repository) or push an existing Git repository with the following command:
+## 📐 Architecture Overview
 
 ```
-cd existing_repo
-git remote add origin https://gitlab.com/ArashMHD91/terraform-multi-env-gitlab.git
-git branch -M main
-git push -uf origin main
+GitLab Repository
+├── develop branch  ──►  GitLab CI  ──►  terraform workspace: develop  ──►  AWS (web-server-develop)
+└── main branch     ──►  GitLab CI  ──►  terraform workspace: main      ──►  AWS (web-server-main)
+
+AWS Backend
+├── S3 Bucket         ──►  Remote state storage (per workspace)
+└── DynamoDB Table    ──►  State locking (prevents concurrent applies)
 ```
 
-## Integrate with your tools
+**Stack:** Terraform · AWS (EC2, S3, DynamoDB, IAM) · GitLab CI/CD
 
-* [Set up project integrations](https://gitlab.com/ArashMHD91/terraform-multi-env-gitlab/-/settings/integrations)
+---
 
-## Collaborate with your team
+## 📁 Project Structure
 
-* [Invite team members and collaborators](https://docs.gitlab.com/user/project/members/)
-* [Create a new merge request](https://docs.gitlab.com/user/project/merge_requests/creating_merge_requests/)
-* [Automatically close issues from merge requests](https://docs.gitlab.com/user/project/issues/managing_issues/#closing-issues-automatically)
-* [Enable merge request approvals](https://docs.gitlab.com/user/project/merge_requests/approvals/)
-* [Set auto-merge](https://docs.gitlab.com/user/project/merge_requests/auto_merge/)
+```
+terraform-multi-env-gitlab/
+├── main.tf               # EC2 instance + Security Group resources
+├── variables.tf          # Input variable declarations
+├── outputs.tf            # Output values (instance ID, IP, environment)
+├── backend.tf            # S3 remote backend + state locking config
+├── terraform.tfvars      # Default local variable values (gitignored)
+├── .gitlab-ci.yml        # GitLab CI/CD pipeline definition
+└── .gitignore            # Excludes state files and sensitive data
+```
 
-## Test and Deploy
+---
 
-Use the built-in continuous integration in GitLab.
+## 📄 File Explanations
 
-* [Get started with GitLab CI/CD](https://docs.gitlab.com/ci/quick_start/)
-* [Analyze your code for known vulnerabilities with Static Application Security Testing (SAST)](https://docs.gitlab.com/user/application_security/sast/)
-* [Deploy to Kubernetes, Amazon EC2, or Amazon ECS using Auto Deploy](https://docs.gitlab.com/topics/autodevops/requirements/)
-* [Use pull-based deployments for improved Kubernetes management](https://docs.gitlab.com/user/clusters/agent/)
-* [Set up protected environments](https://docs.gitlab.com/ci/environments/protected_environments/)
+### `main.tf`
+The core infrastructure file. Defines two AWS resources:
+- **`aws_security_group`** — opens ports 22 (SSH) and 80 (HTTP), with full egress. Named dynamically as `web-sg-<environment>` so each workspace gets its own isolated security group.
+- **`aws_instance`** — an EC2 instance tagged `web-server-<environment>`, using the instance type passed in as a variable. The `${var.environment}` interpolation ensures dev and prod resources never conflict in AWS.
 
-***
+### `variables.tf`
+Declares three input variables:
+- `aws_region` — defaults to `eu-central-1`
+- `environment` — receives its value from the CI pipeline at runtime (`develop` or `main`)
+- `instance_type` — passed in via `-var` flag in the pipeline, allowing different sizes per environment
 
-# Editing this README
+### `outputs.tf`
+Exposes three values after `terraform apply`:
+- `instance_id` — the AWS resource ID of the created EC2 instance
+- `instance_public_ip` — the public IP address for SSH/HTTP access
+- `environment` — confirms which workspace/environment was deployed
 
-When you're ready to make this README your own, just edit this file and use the handy template below (or feel free to structure it however you want - this is just a starting point!). Thanks to [makeareadme.com](https://www.makeareadme.com/) for this template.
+### `backend.tf`
+Configures Terraform to store state remotely instead of locally:
+- **S3 bucket** — holds the `.tfstate` file. Terraform Workspaces automatically organizes these under `env:/<workspace>/` prefix, so `develop` and `main` states are fully isolated.
+- **`use_lockfile = true`** — enables native S3 state locking (Terraform 1.10+), preventing two pipeline jobs from corrupting state by writing simultaneously.
+- **`encrypt = true`** — enables server-side encryption on the state file, which may contain sensitive resource metadata.
 
-## Suggestions for a good README
+### `terraform.tfvars`
+Default variable values used for **local development only**. This file is gitignored and never pushed to the repository. In the CI pipeline, variables are injected directly via `-var` flags, so this file is not needed there.
 
-Every project is different, so consider which of these sections apply to yours. The sections used in the template are suggestions for most open source projects. Also keep in mind that while a README can be too long and detailed, too long is better than too short. If you think your README is too long, consider utilizing another form of documentation rather than cutting out information.
+### `.gitlab-ci.yml`
+The pipeline definition. Three stages run on every push to `develop` or `main`:
 
-## Name
-Choose a self-explaining name for your project.
+1. **validate** — runs `terraform validate` to catch syntax and config errors early
+2. **plan** — selects (or creates) the workspace matching the branch name, then runs `terraform plan` to preview changes
+3. **apply** — runs `terraform apply`:
+   - On `main`: **automatic** — infrastructure is applied immediately
+   - On `develop`: **manual** — a human must click the ▶️ button in GitLab to approve
 
-## Description
-Let people know what your project can do specifically. Provide context and add a link to any reference visitors might be unfamiliar with. A list of Features or a Background subsection can also be added here. If there are alternatives to your project, this is a good place to list differentiating factors.
+Key design decisions:
+- `CI_ENVIRONMENT: $CI_COMMIT_REF_NAME` maps the branch name to the Terraform workspace name
+- The variable is intentionally **not** named `TF_WORKSPACE` — that is a reserved Terraform environment variable that overrides workspace selection and causes conflicts
+- AWS credentials (`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_DEFAULT_REGION`) are stored as **masked, unprotected** CI/CD variables in GitLab settings — never hardcoded
 
-## Badges
-On some READMEs, you may see small images that convey metadata, such as whether or not all the tests are passing for the project. You can use Shields to add some to your README. Many services also have instructions for adding a badge.
+### `.gitignore`
+Excludes files that must not be committed:
+- `.terraform/` — local provider cache, large and machine-specific
+- `terraform.tfstate` and backups — state must live in S3, not in git
+- `terraform.tfvars` — may contain sensitive local values
+- `*.tfplan` — plan output files
 
-## Visuals
-Depending on what you are making, it can be a good idea to include screenshots or even a video (you'll frequently see GIFs rather than actual videos). Tools like ttygif can help, but check out Asciinema for a more sophisticated method.
+---
 
-## Installation
-Within a particular ecosystem, there may be a common way of installing things, such as using Yarn, NuGet, or Homebrew. However, consider the possibility that whoever is reading your README is a novice and would like more guidance. Listing specific steps helps remove ambiguity and gets people to using your project as quickly as possible. If it only runs in a specific context like a particular programming language version or operating system or has dependencies that have to be installed manually, also add a Requirements subsection.
+## 🚀 How to Reproduce This Project
 
-## Usage
-Use examples liberally, and show the expected output if you can. It's helpful to have inline the smallest example of usage that you can demonstrate, while providing links to more sophisticated examples if they are too long to reasonably include in the README.
+### Prerequisites
+- AWS account with programmatic access (IAM user with EC2, S3, DynamoDB permissions)
+- GitLab account (free tier is sufficient)
+- Terraform installed locally (v1.10+ recommended)
+- Git Bash or any terminal
 
-## Support
-Tell people where they can go to for help. It can be any combination of an issue tracker, a chat room, an email address, etc.
+---
 
-## Roadmap
-If you have ideas for releases in the future, it is a good idea to list them in the README.
+### Step 1 — Create AWS Backend Resources
 
-## Contributing
-State if you are open to contributions and what your requirements are for accepting them.
+**S3 Bucket** (AWS Console → S3 → Create bucket):
+- Region: `eu-central-1`
+- Enable versioning ✅
+- Block all public access ✅
 
-For people who want to make changes to your project, it's helpful to have some documentation on how to get started. Perhaps there is a script that they should run or some environment variables that they need to set. Make these steps explicit. These instructions could also be useful to your future self.
+**DynamoDB Table** (AWS Console → DynamoDB → Create table):
+- Table name: `terraform-state-lock`
+- Partition key: `LockID` (String)
+- Capacity mode: On-demand
 
-You can also document commands to lint the code or run tests. These steps help to ensure high code quality and reduce the likelihood that the changes inadvertently break something. Having instructions for running tests is especially helpful if it requires external setup, such as starting a Selenium server for testing in a browser.
+**IAM User** (AWS Console → IAM → Users → Create user):
+- Name: `gitlab-ci-terraform`
+- Attach policies: `AmazonEC2FullAccess`, `AmazonS3FullAccess`, `AmazonDynamoDBFullAccess`
+- Create access key → save the Key ID and Secret
 
-## Authors and acknowledgment
-Show your appreciation to those who have contributed to the project.
+---
 
-## License
-For open source projects, say how it is licensed.
+### Step 2 — Set Up GitLab Repository
 
-## Project status
-If you have run out of energy or time for your project, put a note at the top of the README saying that development has slowed down or stopped completely. Someone may choose to fork your project or volunteer to step in as a maintainer or owner, allowing your project to keep going. You can also make an explicit request for maintainers.
+1. Create a new blank project on GitLab (public, initialize with README)
+2. Clone it locally:
+```bash
+git clone https://gitlab.com/<your-username>/terraform-multi-env-gitlab.git
+cd terraform-multi-env-gitlab
+```
+3. Create the `develop` branch:
+```bash
+git checkout -b develop
+git push origin develop
+```
+
+---
+
+### Step 3 — Add GitLab CI/CD Variables
+
+Go to **GitLab → Settings → CI/CD → Variables → Expand** and add:
+
+| Key | Value | Masked | Protected |
+|---|---|---|---|
+| `AWS_ACCESS_KEY_ID` | your key ID | ✅ | ❌ |
+| `AWS_SECRET_ACCESS_KEY` | your secret | ✅ | ❌ |
+| `AWS_DEFAULT_REGION` | `eu-central-1` | ❌ | ❌ |
+
+> ⚠️ Make sure **Protected is OFF** — otherwise variables won't be injected into pipelines running on unprotected branches like `develop`.
+
+---
+
+### Step 4 — Clone This Repo's Files
+
+Clone this repository and copy all `.tf` files and `.gitlab-ci.yml` into your GitLab project:
+
+```bash
+git clone https://github.com/ArashMHD91/terraform-multi-env-gitlab.git
+```
+
+Then update `backend.tf` with your own S3 bucket name:
+
+```hcl
+terraform {
+  backend "s3" {
+    bucket       = "your-bucket-name-here"
+    key          = "multi-env/terraform.tfstate"
+    region       = "eu-central-1"
+    use_lockfile = true
+    encrypt      = true
+  }
+}
+```
+
+---
+
+### Step 5 — Push and Trigger the Pipeline
+
+Push to `develop` to trigger the staging pipeline:
+```bash
+git add .
+git commit -m "feat: add terraform multi-env infrastructure"
+git push origin develop
+```
+
+Go to **GitLab → CI/CD → Pipelines** and watch the three stages run. When `apply` appears with a ▶️ button, click it to approve the staging deployment.
+
+Then merge to `main` to trigger the prod pipeline (apply runs automatically):
+```bash
+git checkout main
+git merge develop
+git push origin main
+```
+
+---
+
+### Step 6 — Verify in AWS
+
+After both pipelines complete, verify in AWS Console:
+- **EC2 → Instances**: `web-server-develop` and `web-server-main` running
+- **S3 → your bucket**: state files at `env:/develop/multi-env/terraform.tfstate` and `env:/main/multi-env/terraform.tfstate`
+
+---
+
+### Step 7 — Cleanup (Important — avoid costs!)
+
+```bash
+terraform init
+terraform workspace select develop
+terraform destroy -var="environment=develop" -var="instance_type=t3.micro" -auto-approve
+
+terraform workspace select main
+terraform destroy -var="environment=main" -var="instance_type=t3.micro" -auto-approve
+```
+
+Then manually delete from AWS Console:
+- S3 bucket (empty it first, then delete)
+- DynamoDB table
+- IAM user and access key
+
+---
+
+## 💡 Key Concepts Demonstrated
+
+- **Terraform Workspaces** — isolated state per environment from a single codebase
+- **Remote Backend (S3)** — shared, versioned state storage safe for team use
+- **State Locking** — prevents concurrent pipeline runs from corrupting infrastructure state
+- **GitLab CI/CD** — automated pipeline with branch-based environment targeting
+- **Manual approval gate** — human-in-the-loop for staging, automated for prod
+- **Masked CI variables** — secrets never appear in pipeline logs
+
+---
+
+## 👤 Author
+
+**Arash Mohammadi** — Junior DevOps & Cloud Engineer  
+🔗 [GitHub](https://github.com/ArashMHD91) · [LinkedIn](https://linkedin.com/in/arash-mohammadi)
