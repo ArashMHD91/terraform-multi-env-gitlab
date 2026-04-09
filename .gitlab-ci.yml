@@ -27,15 +27,13 @@ plan:
   stage: plan
   script:
     - terraform workspace select $CI_ENVIRONMENT || terraform workspace new $CI_ENVIRONMENT
-    - terraform plan -var="environment=$CI_ENVIRONMENT" -var="instance_type=t2.micro"
-  rules:
-    - if: '$CI_COMMIT_BRANCH == "develop" || $CI_COMMIT_BRANCH == "main"'
+    - terraform plan -var="environment=$CI_ENVIRONMENT" -var="instance_type=t3.micro"
 
 apply:
   stage: apply
   script:
     - terraform workspace select $CI_ENVIRONMENT || terraform workspace new $CI_ENVIRONMENT
-    - terraform apply -auto-approve -var="environment=$CI_ENVIRONMENT" -var="instance_type=t2.micro"
+    - terraform apply -auto-approve -var="environment=$CI_ENVIRONMENT" -var="instance_type=t3.micro"
   rules:
     - if: '$CI_COMMIT_BRANCH == "main"'
     - if: '$CI_COMMIT_BRANCH == "develop"'
