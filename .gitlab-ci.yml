@@ -8,7 +8,7 @@ stages:
   - apply
 
 variables:
-  TF_WORKSPACE: $CI_COMMIT_REF_NAME
+  CI_ENVIRONMENT: $CI_COMMIT_REF_NAME
 
 before_script:
   - echo "Access Key starts with... ${AWS_ACCESS_KEY_ID:0:4}"
@@ -26,16 +26,16 @@ validate:
 plan:
   stage: plan
   script:
-    - terraform workspace select $TF_WORKSPACE || terraform workspace new $TF_WORKSPACE
-    - terraform plan -var="environment=$TF_WORKSPACE" -var="instance_type=t2.micro"
+    - terraform workspace select $CI_ENVIRONMENT || terraform workspace new $CI_ENVIRONMENT
+    - terraform plan -var="environment=$CI_ENVIRONMENT" -var="instance_type=t2.micro"
   rules:
     - if: '$CI_COMMIT_BRANCH == "develop" || $CI_COMMIT_BRANCH == "main"'
 
 apply:
   stage: apply
   script:
-    - terraform workspace select $TF_WORKSPACE || terraform workspace new $TF_WORKSPACE
-    - terraform apply -auto-approve -var="environment=$TF_WORKSPACE" -var="instance_type=t2.micro"
+    - terraform workspace select $CI_ENVIRONMENT || terraform workspace new $CI_ENVIRONMENT
+    - terraform apply -auto-approve -var="environment=$CI_ENVIRONMENT" -var="instance_type=t2.micro"
   rules:
     - if: '$CI_COMMIT_BRANCH == "main"'
     - if: '$CI_COMMIT_BRANCH == "develop"'
